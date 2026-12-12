@@ -13,6 +13,11 @@ enum ActiveSheet: Identifiable {
     case batchRename([URL])
     case recursiveSearch(URL)
     case share([URL])
+    case addNetwork
+    case networkBrowser(NetworkAccount, localFolder: URL)
+    case remoteManager(URL)
+    case terminal(URL)
+    case preferences
 
     var id: String {
         switch self {
@@ -27,13 +32,21 @@ enum ActiveSheet: Identifiable {
         case .batchRename(let urls): return "batch-\(urls.count)"
         case .recursiveSearch(let u): return "search-\(u.path)"
         case .share(let urls): return "share-\(urls.count)"
+        case .addNetwork: return "addnet"
+        case .networkBrowser(let a, _): return "net-\(a.id)"
+        case .remoteManager(let u): return "rm-\(u.path)"
+        case .terminal(let u): return "term-\(u.path)"
+        case .preferences: return "prefs"
         }
     }
 }
 
 struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("mt_theme_mode") private var themeModeRaw: String = AppThemeMode.dark.rawValue
     @StateObject private var controller = DualPaneController()
+    @StateObject private var networkStore = NetworkStorageStore()
 
     @State private var activeSheet: ActiveSheet?
     @State private var showDrawer = false
@@ -45,8 +58,14 @@ struct ContentView: View {
     @State private var renameTarget: URL?
     @State private var zipTargets: [URL] = []
 
-    private let teal = Color(red: 0, green: 150/255, blue: 136/255)
-    private let bgDark = Color(red: 18/255, green: 20/255, blue: 25/255)
+    // Exact MT Manager Charcoal + Material Blue palette
+    private let accentBlue = Color(red: 33/255, green: 150/255, blue: 243/255)
+    private var bgSurface: Color {
+        colorScheme == .dark ? Color(red: 33/255, green: 33/255, blue: 33/255) : Color(UIColor.systemBackground)
+    }
+    private var barSurface: Color {
+        colorScheme == .dark ? Color(red: 43/255, green: 43/255, blue: 43/255) : Color(UIColor.secondarySystemBackground)
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -56,7 +75,7 @@ struct ContentView: View {
                 if sizeClass == .regular {
                     HStack(spacing: 1) {
                         paneComponent(for: .left, pane: controller.leftPane, isActive: controller.activeSide == .left)
-                        Rectangle().fill(Color.white.opacity(0.14)).frame(width: 1)
+                        Rectangle().fill(Color.secondary.opacity(0.25)).frame(width: 1)
                         paneComponent(for: .right, pane: controller.rightPane, isActive: controller.activeSide == .right)
                     }
                 } else {
@@ -67,7 +86,7 @@ struct ContentView: View {
                         }
                         .pickerStyle(.segmented)
                         .padding(8)
-                        .background(bgDark)
+                        .background(bgSurface)
 
                         if controller.activeSide == .left {
                             paneComponent(for: .left, pane: controller.leftPane, isActive: true)
@@ -79,7 +98,7 @@ struct ContentView: View {
 
                 bottomActionBar
             }
-            .background(bgDark)
+            .background(bgSurface)
 
             if showDrawer {
                 Color.black.opacity(0.55)
@@ -139,6 +158,28 @@ struct ContentView: View {
                 }
             case .share(let urls):
                 ShareSheet(items: urls)
+            case .addNetwork:
+                AddNetworkStorageSheet { acc in
+                    networkStore.add(acc)
+                    controller.showToast("Added \(acc.proto.rawValue): \(acc.name)")
+                }
+            case .networkBrowser(let acc, let localFolder):
+                NetworkBrowserSheet(account: acc, localFolder: localFolder) {
+                    controller.activePane.reload()
+                }
+            case .remoteManager(let folder):
+                RemoteManagerSheet(folder: folder)
+            case .terminal(let folder):
+                TerminalSheet(initialURL: folder) {
+                    controller.activePane.reload()
+                }
+            case .preferences:
+                PreferencesSheet(themeModeRaw: $themeModeRaw, showHidden: $controller.activePane.showHidden) {
+                    controller.leftPane.showHidden = controller.activePane.showHidden
+                    controller.rightPane.showHidden = controller.activePane.showHidden
+                    controller.leftPane.reload()
+                    controller.rightPane.reload()
+                }
             }
         }
         .alert("New Folder", isPresented: $showNewFolderPrompt) {
@@ -172,7 +213,9 @@ struct ContentView: View {
             pane: pane,
             side: side,
             isActive: isActive,
-            teal: teal,
+            accent: accentBlue,
+            bgSurface: bgSurface,
+            barSurface: barSurface,
             onActivate: { controller.activeSide = side },
             onOpenEntry: { openEntry($0, from: side) },
             onCopy: { controller.activeSide = side; controller.copyItems([$0.url]) },
@@ -232,7 +275,7 @@ struct ContentView: View {
             Button {
                 activeSheet = .mountFolder
             } label: {
-                Label("Mount Folder", systemImage: "folder.badge.plus")
+                Label("Add Storage", systemImage: "folder.badge.plus")
                     .font(.caption.bold())
             }
 
@@ -244,51 +287,75 @@ struct ContentView: View {
             }
 
             Button {
-                activeSheet = .importPicker(destination: controller.activePane.currentURL)
+                activeSheet = .remoteManager(controller.activePane.currentURL)
             } label: {
-                Label("Import", systemImage: "square.and.arrow.down")
+                Label("Remote", systemImage: "wifi")
                     .font(.caption.bold())
             }
         }
         .foregroundColor(.white)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(teal)
+        .background(Color(red: 43/255, green: 43/255, blue: 43/255))
     }
 
     private var drawerSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("MT Manager")
-                    .font(.title3.bold())
-                    .foregroundColor(.white)
-                Text("iPadOS & iOS Dual-Pane")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.8))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: "square.split.2x1.fill")
+                        .font(.title2)
+                        .foregroundColor(accentBlue)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("MT Manager")
+                            .font(.headline.bold())
+                        Text("iPadOS & iOS Edition")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                Toggle("Theme follows system", isOn: Binding(
+                    get: { themeModeRaw == AppThemeMode.system.rawValue },
+                    set: { themeModeRaw = $0 ? AppThemeMode.system.rawValue : AppThemeMode.dark.rawValue }
+                ))
+                .font(.caption)
+                .tint(accentBlue)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
-            .background(teal)
+            .padding(16)
+            .background(barSurface)
 
             List {
-                Section("External Storage (Files / iCloud / USB)") {
+                Section("Network") {
+                    Button {
+                        showDrawer = false
+                        activeSheet = .addNetwork
+                    } label: {
+                        Label("Add network storage (FTP / WebDAV)", systemImage: "plus.circle.fill")
+                            .foregroundColor(accentBlue)
+                    }
+                    ForEach(networkStore.accounts) { acc in
+                        Button {
+                            showDrawer = false
+                            activeSheet = .networkBrowser(acc, localFolder: controller.activePane.currentURL)
+                        } label: {
+                            Label("\(acc.name) (\(acc.proto.rawValue))", systemImage: "server.rack")
+                        }
+                    }
+                    .onDelete { networkStore.remove(at: $0) }
+                }
+
+                Section("Local & External Storage") {
                     Button {
                         showDrawer = false
                         activeSheet = .mountFolder
                     } label: {
-                        Label("Mount iPad Folder...", systemImage: "externaldrive.badge.plus")
+                        Label("Add local storage (Files / iCloud / USB)", systemImage: "plus")
+                            .foregroundColor(accentBlue)
                     }
                     ForEach(controller.mountedFolders, id: \.self) { url in
-                        Button {
-                            showDrawer = false
-                            controller.activePane.navigate(to: url)
-                        } label: {
-                            Label(url.lastPathComponent, systemImage: "externaldrive.fill")
-                        }
+                        drawerNav(url.lastPathComponent, icon: "externaldrive.fill", url: url)
                     }
-                }
-
-                Section("App Sandbox Locations") {
                     drawerNav("App Root", icon: "internaldrive", url: controller.containerRoot)
                     drawerNav("Documents", icon: "folder.fill", url: controller.documentsURL)
                     drawerNav("Library", icon: "books.vertical.fill", url: controller.libraryURL)
@@ -296,18 +363,37 @@ struct ContentView: View {
                     drawerNav("Temp", icon: "clock.fill", url: controller.tmpURL)
                 }
 
-                Section("Bookmarks") {
-                    Button {
-                        controller.addBookmark(controller.activePane.currentURL)
-                    } label: {
-                        Label("Bookmark Current Folder", systemImage: "bookmark.fill")
-                    }
-                    ForEach(controller.bookmarks, id: \.self) { url in
-                        drawerNav(url.lastPathComponent, icon: "star.fill", url: url)
-                    }
-                }
-
                 Section("Tools") {
+                    Button {
+                        showDrawer = false
+                        activeSheet = .remoteManager(controller.activePane.currentURL)
+                    } label: {
+                        Label("Remote Manager (Wi-Fi Server)", systemImage: "wifi")
+                    }
+                    Button {
+                        showDrawer = false
+                        let sel = Array(controller.activePane.selectedURLs)
+                        if sel.isEmpty {
+                            controller.showToast("Select file(s) first for Quick Transfer")
+                        } else {
+                            activeSheet = .share(sel)
+                        }
+                    } label: {
+                        Label("Quick transfer (AirDrop / Share)", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    Button {
+                        showDrawer = false
+                        promptInput = "untitled.txt"
+                        showNewFilePrompt = true
+                    } label: {
+                        Label("Text Editor", systemImage: "doc.text")
+                    }
+                    Button {
+                        showDrawer = false
+                        activeSheet = .terminal(controller.activePane.currentURL)
+                    } label: {
+                        Label("Terminal Simulator", systemImage: "terminal.fill")
+                    }
                     Button {
                         showDrawer = false
                         activeSheet = .recursiveSearch(controller.activePane.currentURL)
@@ -320,12 +406,29 @@ struct ContentView: View {
                     } label: {
                         Label("Compare Left & Right", systemImage: "arrow.left.arrow.right")
                     }
+                    Button {
+                        showDrawer = false
+                        activeSheet = .preferences
+                    } label: {
+                        Label("Preferences", systemImage: "gearshape.fill")
+                    }
+                }
+
+                Section("Bookmarks") {
+                    Button {
+                        controller.addBookmark(controller.activePane.currentURL)
+                    } label: {
+                        Label("Bookmark Current Folder", systemImage: "bookmark.fill")
+                    }
+                    ForEach(controller.bookmarks, id: \.self) { url in
+                        drawerNav(url.lastPathComponent, icon: "star.fill", url: url)
+                    }
                 }
             }
             .listStyle(.insetGrouped)
         }
-        .frame(width: 300)
-        .background(bgDark)
+        .frame(width: 310)
+        .background(bgSurface)
     }
 
     private func drawerNav(_ title: String, icon: String, url: URL) -> some View {
@@ -381,7 +484,7 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
         }
-        .background(Color(red: 24/255, green: 27/255, blue: 33/255))
+        .background(barSurface)
     }
 
     private func actionButton(_ title: String, icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -390,7 +493,7 @@ struct ContentView: View {
                 Image(systemName: icon).font(.system(size: 16))
                 Text(title).font(.caption2)
             }
-            .foregroundColor(enabled ? .white : .white.opacity(0.3))
+            .foregroundColor(enabled ? .primary : .secondary.opacity(0.4))
             .frame(minWidth: 58)
         }
         .disabled(!enabled)
@@ -414,11 +517,41 @@ struct ContentView: View {
     }
 }
 
+struct PreferencesSheet: View {
+    @Binding var themeModeRaw: String
+    @Binding var showHidden: Bool
+    let onApply: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Theme", selection: $themeModeRaw) {
+                    ForEach(AppThemeMode.allCases) { m in Text(m.rawValue).tag(m.rawValue) }
+                }
+                Toggle("Show Hidden Files", isOn: $showHidden)
+            }
+            .navigationTitle("Preferences")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        onApply()
+                        dismiss()
+                    }.fontWeight(.bold)
+                }
+            }
+        }
+    }
+}
+
 struct PaneView: View {
     @ObservedObject var pane: PaneState
     let side: PaneSide
     let isActive: Bool
-    let teal: Color
+    let accent: Color
+    let bgSurface: Color
+    let barSurface: Color
     let onActivate: () -> Void
     let onOpenEntry: (FileEntry) -> Void
     let onCopy: (FileEntry) -> Void
@@ -439,20 +572,18 @@ struct PaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Path + Sort Bar
             HStack(spacing: 8) {
                 Button {
                     onActivate()
                     pane.goUp()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
-                        .foregroundColor(pane.canGoUp ? teal : .white.opacity(0.25))
+                        .foregroundColor(pane.canGoUp ? accent : .secondary.opacity(0.3))
                 }
                 .disabled(!pane.canGoUp)
 
                 Text(pane.currentURL.path)
                     .font(.caption.monospaced())
-                    .foregroundColor(.white)
                     .lineLimit(1)
                     .truncationMode(.head)
 
@@ -467,7 +598,6 @@ struct PaneView: View {
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
                         .font(.caption)
-                        .foregroundColor(.white.opacity(0.75))
                 }
                 .onChange(of: pane.sortMode) { _ in pane.reload() }
                 .onChange(of: pane.ascending) { _ in pane.reload() }
@@ -475,17 +605,15 @@ struct PaneView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(isActive ? teal.opacity(0.22) : Color(red: 24/255, green: 27/255, blue: 32/255))
+            .background(isActive ? accent.opacity(0.18) : barSurface)
 
             TextField("Filter in \(pane.currentURL.lastPathComponent)...", text: $pane.searchQuery)
                 .font(.caption)
                 .padding(7)
-                .background(Color.white.opacity(0.06))
-                .foregroundColor(.white)
+                .background(Color.secondary.opacity(0.08))
                 .onChange(of: pane.searchQuery) { _ in pane.reload() }
 
             List {
-                // Classic MT Manager ".." parent directory row
                 if pane.canGoUp {
                     Button {
                         onActivate()
@@ -493,15 +621,14 @@ struct PaneView: View {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "arrow.turn.up.left")
-                                .foregroundColor(teal)
+                                .foregroundColor(accent)
                                 .frame(width: 22)
                             Text(".. (Parent Folder)")
                                 .font(.subheadline.weight(.medium))
-                                .foregroundColor(.white.opacity(0.85))
                             Spacer()
                         }
                     }
-                    .listRowBackground(Color(red: 18/255, green: 20/255, blue: 25/255))
+                    .listRowBackground(bgSurface)
                 }
 
                 ForEach(pane.entries) { entry in
@@ -512,12 +639,12 @@ struct PaneView: View {
                             pane.toggleSelection(entry.url)
                         } label: {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(selected ? teal : .white.opacity(0.3))
+                                .foregroundColor(selected ? accent : .secondary.opacity(0.4))
                         }
                         .buttonStyle(.plain)
 
                         Image(systemName: entry.iconName)
-                            .foregroundColor(entry.isDirectory ? teal : .white.opacity(0.75))
+                            .foregroundColor(entry.isDirectory ? accent : .secondary)
                             .frame(width: 22)
 
                         Button {
@@ -526,7 +653,6 @@ struct PaneView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.name)
                                     .font(.subheadline)
-                                    .foregroundColor(.white)
                                     .lineLimit(1)
                                 HStack(spacing: 6) {
                                     Text(entry.formattedSize)
@@ -535,13 +661,13 @@ struct PaneView: View {
                                     }
                                 }
                                 .font(.caption2)
-                                .foregroundColor(.white.opacity(0.5))
+                                .foregroundColor(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
                     }
-                    .listRowBackground(selected ? teal.opacity(0.15) : Color(red: 18/255, green: 20/255, blue: 25/255))
+                    .listRowBackground(selected ? accent.opacity(0.14) : bgSurface)
                     .contextMenu {
                         Button { onCopy(entry) } label: { Label("Copy to Opposite", systemImage: "doc.on.doc") }
                         Button { onMove(entry) } label: { Label("Move to Opposite", systemImage: "arrow.right.doc.on.clipboard") }
@@ -568,7 +694,7 @@ struct PaneView: View {
                         Divider()
 
                         Button { onZip(entry) } label: { Label("Compress to ZIP", systemImage: "archivebox") }
-                        Button { onShare(entry) } label: { Label("Share / Export", systemImage: "square.and.arrow.up") }
+                        Button { onShare(entry) } label: { Label("Share / Quick Transfer", systemImage: "square.and.arrow.up") }
                         Button { onCopyPath(entry) } label: { Label("Copy Full Path", systemImage: "link") }
                         Button { onCopyName(entry) } label: { Label("Copy Name", systemImage: "textformat") }
                         Button { onProperties(entry) } label: { Label("Properties & Hashes", systemImage: "info.circle") }
