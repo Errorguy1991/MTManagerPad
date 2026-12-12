@@ -1,6 +1,7 @@
 import SwiftUI
 import SQLite3
 import UniformTypeIdentifiers
+import UIKit
 
 // MARK: - Text / Code Editor Sheet
 struct TextEditorSheet: View {
@@ -93,6 +94,12 @@ struct HexViewerSheet: View {
                         .foregroundColor(.orange)
                         .listRowBackground(Color(red: 24/255, green: 27/255, blue: 32/255))
                 }
+                if rows.isEmpty {
+                    Text("(Empty file — 0 bytes)")
+                        .font(.caption.monospaced())
+                        .foregroundColor(.white.opacity(0.6))
+                        .listRowBackground(Color(red: 15/255, green: 17/255, blue: 21/255))
+                }
                 ForEach(rows, id: \.offset) { row in
                     HStack(spacing: 12) {
                         Text(row.offset)
@@ -140,6 +147,36 @@ struct HexViewerSheet: View {
     }
 }
 
+// MARK: - Image Preview Sheet
+struct ImagePreviewSheet: View {
+    let fileURL: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let uiImage = UIImage(contentsOfFile: fileURL.path) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .padding()
+                } else {
+                    Text("Unable to decode image")
+                        .foregroundColor(.white.opacity(0.7))
+                }
+            }
+            .navigationTitle(fileURL.lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - ZIP / IPA / APK Archive Browser Sheet
 struct ZipBrowserSheet: View {
     let archiveURL: URL
@@ -161,9 +198,7 @@ struct ZipBrowserSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let err = errorMsg {
-                    Text(err)
-                        .foregroundColor(.red)
-                        .padding()
+                    Text(err).foregroundColor(.red).padding()
                 } else {
                     List(filtered) { entry in
                         Button {
@@ -222,11 +257,7 @@ struct ZipBrowserSheet: View {
             }
         }
         .onAppear {
-            do {
-                entries = try ZipEngine.listEntries(at: archiveURL)
-            } catch {
-                errorMsg = error.localizedDescription
-            }
+            do { entries = try ZipEngine.listEntries(at: archiveURL) } catch { errorMsg = error.localizedDescription }
         }
     }
 }
@@ -244,15 +275,11 @@ struct SQLiteViewerSheet: View {
             VStack(spacing: 0) {
                 if !tables.isEmpty {
                     Picker("Table", selection: $selectedTable) {
-                        ForEach(tables, id: \.self) { t in
-                            Text(t).tag(t)
-                        }
+                        ForEach(tables, id: \.self) { t in Text(t).tag(t) }
                     }
                     .pickerStyle(.segmented)
                     .padding(10)
-                    .onChange(of: selectedTable) { newVal in
-                        loadRows(table: newVal)
-                    }
+                    .onChange(of: selectedTable) { newVal in loadRows(table: newVal) }
                 }
 
                 List(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -267,9 +294,7 @@ struct SQLiteViewerSheet: View {
             .navigationTitle("SQLite: \(dbURL.lastPathComponent)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
-                }
+                ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } }
             }
         }
         .onAppear { loadTables() }
@@ -283,15 +308,10 @@ struct SQLiteViewerSheet: View {
         if sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;", -1, &stmt, nil) == SQLITE_OK {
             var found: [String] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
-                if let c = sqlite3_column_text(stmt, 0) {
-                    found.append(String(cString: c))
-                }
+                if let c = sqlite3_column_text(stmt, 0) { found.append(String(cString: c)) }
             }
             tables = found
-            if let first = found.first {
-                selectedTable = first
-                loadRows(table: first)
-            }
+            if let first = found.first { selectedTable = first; loadRows(table: first) }
         }
         sqlite3_finalize(stmt)
     }
@@ -306,24 +326,126 @@ struct SQLiteViewerSheet: View {
             let colCount = sqlite3_column_count(stmt)
             var result: [[String]] = []
             var headers: [String] = []
-            for i in 0..<colCount {
-                headers.append(sqlite3_column_name(stmt, i).map { String(cString: $0) } ?? "col\(i)")
-            }
+            for i in 0..<colCount { headers.append(sqlite3_column_name(stmt, i).map { String(cString: $0) } ?? "col\(i)") }
             result.append(headers)
             while sqlite3_step(stmt) == SQLITE_ROW {
                 var r: [String] = []
                 for i in 0..<colCount {
-                    if let c = sqlite3_column_text(stmt, i) {
-                        r.append(String(cString: c))
-                    } else {
-                        r.append("NULL")
-                    }
+                    if let c = sqlite3_column_text(stmt, i) { r.append(String(cString: c)) } else { r.append("NULL") }
                 }
                 result.append(r)
             }
             rows = result
         }
         sqlite3_finalize(stmt)
+    }
+}
+
+// MARK: - Batch Rename Sheet
+struct BatchRenameSheet: View {
+    let urls: [URL]
+    let onApply: (String, String, String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var find = ""
+    @State private var replace = ""
+    @State private var prefix = ""
+    @State private var suffix = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Selected Items (\(urls.count))") {
+                    ForEach(urls.prefix(5), id: \.self) { u in
+                        Text(u.lastPathComponent).font(.caption)
+                    }
+                }
+                Section("Replace Text") {
+                    TextField("Find", text: $find)
+                    TextField("Replace with", text: $replace)
+                }
+                Section("Add Prefix / Suffix") {
+                    TextField("Prefix", text: $prefix)
+                    TextField("Suffix", text: $suffix)
+                }
+            }
+            .navigationTitle("Batch Rename")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Apply") {
+                        onApply(find, replace, prefix, suffix)
+                        dismiss()
+                    }.fontWeight(.bold)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Recursive Search Sheet
+struct RecursiveSearchSheet: View {
+    let rootURL: URL
+    let onSelect: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var searchContent = false
+    @State private var matches: [URL] = []
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                HStack {
+                    TextField("Search filename or text...", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Search") { runSearch() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0, green: 150/255, blue: 136/255))
+                }
+                .padding(.horizontal)
+
+                Toggle("Search inside file contents", isOn: $searchContent)
+                    .padding(.horizontal)
+
+                List(matches, id: \.self) { url in
+                    Button {
+                        onSelect(url)
+                        dismiss()
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(url.lastPathComponent).font(.subheadline.bold())
+                            Text(url.path).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Search in \(rootURL.lastPathComponent)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } }
+            }
+        }
+    }
+
+    private func runSearch() {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        var found: [URL] = []
+        if let enumerator = FileManager.default.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let u as URL in enumerator {
+                if u.lastPathComponent.localizedCaseInsensitiveContains(q) {
+                    found.append(u)
+                } else if searchContent,
+                          let d = try? Data(contentsOf: u),
+                          d.count < 1_000_000,
+                          let s = String(data: d, encoding: .utf8),
+                          s.localizedCaseInsensitiveContains(q) {
+                    found.append(u)
+                }
+                if found.count >= 200 { break }
+            }
+        }
+        matches = found
     }
 }
 
@@ -341,9 +463,7 @@ struct FilePropertiesSheet: View {
                     LabeledContent("Name", value: entry.name)
                     LabeledContent("Path", value: entry.url.path)
                     LabeledContent("Size", value: entry.formattedSize)
-                    if let d = entry.modifiedDate {
-                        LabeledContent("Modified", value: d.formatted())
-                    }
+                    if let d = entry.modifiedDate { LabeledContent("Modified", value: d.formatted()) }
                 }
                 if !entry.isDirectory {
                     Section("Checksums") {
@@ -362,21 +482,18 @@ struct FilePropertiesSheet: View {
             .navigationTitle("Properties")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
-                }
+                ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } }
             }
         }
         .task {
             if !entry.isDirectory {
-                let h = DualPaneController.computeHashes(for: entry.url)
-                hashes = h
+                hashes = DualPaneController.computeHashes(for: entry.url)
             }
         }
     }
 }
 
-// MARK: - iPadOS Files Importer
+// MARK: - iPadOS Files Importer & Folder Mounter
 struct DocumentImporter: UIViewControllerRepresentable {
     let destinationFolder: URL
     let onImported: (Int) -> Void
@@ -407,11 +524,40 @@ struct DocumentImporter: UIViewControllerRepresentable {
             for src in urls {
                 let dst = destinationFolder.appendingPathComponent(src.lastPathComponent)
                 try? fm.removeItem(at: dst)
-                if (try? fm.copyItem(at: src, to: dst)) != nil {
-                    count += 1
-                }
+                if (try? fm.copyItem(at: src, to: dst)) != nil { count += 1 }
             }
             onImported(count)
         }
     }
+}
+
+struct FolderMounter: UIViewControllerRepresentable {
+    let onMounted: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onMounted: onMounted) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onMounted: (URL) -> Void
+        init(onMounted: @escaping (URL) -> Void) { self.onMounted = onMounted }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let first = urls.first { onMounted(first) }
+        }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

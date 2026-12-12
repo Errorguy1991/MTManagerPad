@@ -8,14 +8,25 @@ final class PaneState: ObservableObject {
     @Published var selectedURLs: Set<URL> = []
     @Published var sortMode: SortMode = .name
     @Published var ascending: Bool = true
-    @Published var showHidden: Bool = false
+    @Published var showHidden: Bool = true
     @Published var searchQuery: String = ""
     @Published var history: [URL] = []
 
-    init(initialURL: URL) {
+    let containerRoot: URL
+
+    init(initialURL: URL, containerRoot: URL) {
         self.currentURL = initialURL
+        self.containerRoot = containerRoot
         self.history = [initialURL]
         reload()
+    }
+
+    var canGoUp: Bool {
+        let parent = currentURL.deletingLastPathComponent()
+        if currentURL.path == containerRoot.path { return false }
+        if parent.path == currentURL.path { return false }
+        // Allow going up inside containerRoot or any mounted security-scoped folder
+        return FileManager.default.isReadableFile(atPath: parent.path)
     }
 
     func navigate(to url: URL) {
@@ -28,9 +39,8 @@ final class PaneState: ObservableObject {
     }
 
     func goUp() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let parent = currentURL.deletingLastPathComponent()
-        if parent.path.count >= docs.deletingLastPathComponent().path.count {
+        if parent.path != currentURL.path, FileManager.default.isReadableFile(atPath: parent.path) {
             navigate(to: parent)
         }
     }
@@ -96,70 +106,121 @@ final class DualPaneController: ObservableObject {
     @Published var rightPane: PaneState
     @Published var activeSide: PaneSide = .left
     @Published var bookmarks: [URL] = []
+    @Published var mountedFolders: [URL] = []
     @Published var toastMessage: String?
+
+    let containerRoot: URL
+    let documentsURL: URL
+    let libraryURL: URL
+    let cachesURL: URL
+    let tmpURL: URL
+
+    private let mountBookmarksKey = "mt_mounted_folder_bookmarks_v1"
 
     init() {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask).first!
         let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        // Create a welcome sample folder on first launch
+        let tmp = fm.temporaryDirectory
+        let root = docs.deletingLastPathComponent()
+
+        self.containerRoot = root
+        self.documentsURL = docs
+        self.libraryURL = lib
+        self.cachesURL = caches
+        self.tmpURL = tmp
+
         let workspace = docs.appendingPathComponent("Workspace")
         if !fm.fileExists(atPath: workspace.path) {
             try? fm.createDirectory(at: workspace, withIntermediateDirectories: true)
             let readme = workspace.appendingPathComponent("README.txt")
-            try? Data("MTManagerPad Dual-Pane Workspace\nTap any file to edit Text/Code, Hex, ZIP/IPA/APK, or SQLite.".utf8).write(to: readme)
+            try? Data("MT Manager iPadOS Workspace\nTap ☰ Drawer -> Mount iPad Folder to browse On My iPad, iCloud Drive, Downloads, or USB drives in both panes.".utf8).write(to: readme)
         }
-        self.leftPane = PaneState(initialURL: docs)
-        self.rightPane = PaneState(initialURL: caches)
-        self.bookmarks = [docs, workspace, caches]
+
+        // Start Left at App Container Root (shows Documents, Library, tmp) and Right at Documents
+        self.leftPane = PaneState(initialURL: root, containerRoot: root)
+        self.rightPane = PaneState(initialURL: docs, containerRoot: root)
+        self.bookmarks = [root, docs, workspace, lib, caches, tmp]
+        restoreMountedFolders()
     }
 
     var activePane: PaneState { activeSide == .left ? leftPane : rightPane }
     var targetPane: PaneState { activeSide == .left ? rightPane : leftPane }
 
-    func copySelectedToOpposite() {
+    // MARK: - Security-Scoped Folder Mounting (On My iPad / iCloud Drive / USB)
+    func mountFolder(_ url: URL) {
+        _ = url.startAccessingSecurityScopedResource()
+        if !mountedFolders.contains(url) {
+            mountedFolders.append(url)
+            saveMountedFolders()
+        }
+        activePane.navigate(to: url)
+        showToast("Mounted '\(url.lastPathComponent)'")
+    }
+
+    private func saveMountedFolders() {
+        let dataList: [Data] = mountedFolders.compactMap { url in
+            try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
+        UserDefaults.standard.set(dataList, forKey: mountBookmarksKey)
+    }
+
+    private func restoreMountedFolders() {
+        guard let dataList = UserDefaults.standard.array(forKey: mountBookmarksKey) as? [Data] else { return }
+        for data in dataList {
+            var isStale = false
+            if let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) {
+                _ = url.startAccessingSecurityScopedResource()
+                if !mountedFolders.contains(url) {
+                    mountedFolders.append(url)
+                }
+            }
+        }
+    }
+
+    // MARK: - Single & Batch File Operations
+    func copyItems(_ urls: [URL]) {
         let fm = FileManager.default
         var count = 0
-        for src in activePane.selectedURLs {
+        for src in urls {
             let dst = targetPane.currentURL.appendingPathComponent(src.lastPathComponent)
             try? fm.removeItem(at: dst)
-            if (try? fm.copyItem(at: src, to: dst)) != nil {
-                count += 1
-            }
+            if (try? fm.copyItem(at: src, to: dst)) != nil { count += 1 }
         }
         activePane.selectedURLs.removeAll()
         targetPane.reload()
-        showToast("Copied \(count) item(s) to \(activeSide.opposite.rawValue) pane")
+        showToast("Copied \(count) item(s) to \(activeSide.opposite.rawValue)")
     }
 
-    func moveSelectedToOpposite() {
+    func moveItems(_ urls: [URL]) {
         let fm = FileManager.default
         var count = 0
-        for src in activePane.selectedURLs {
+        for src in urls {
             let dst = targetPane.currentURL.appendingPathComponent(src.lastPathComponent)
             try? fm.removeItem(at: dst)
-            if (try? fm.moveItem(at: src, to: dst)) != nil {
-                count += 1
-            }
+            if (try? fm.moveItem(at: src, to: dst)) != nil { count += 1 }
         }
         activePane.selectedURLs.removeAll()
         activePane.reload()
         targetPane.reload()
-        showToast("Moved \(count) item(s) to \(activeSide.opposite.rawValue) pane")
+        showToast("Moved \(count) item(s) to \(activeSide.opposite.rawValue)")
     }
 
-    func deleteSelected() {
+    func deleteItems(_ urls: [URL]) {
         let fm = FileManager.default
         var count = 0
-        for url in activePane.selectedURLs {
-            if (try? fm.removeItem(at: url)) != nil {
-                count += 1
-            }
+        for url in urls {
+            if (try? fm.removeItem(at: url)) != nil { count += 1 }
         }
         activePane.selectedURLs.removeAll()
         activePane.reload()
         showToast("Deleted \(count) item(s)")
     }
+
+    func copySelectedToOpposite() { copyItems(Array(activePane.selectedURLs)) }
+    func moveSelectedToOpposite() { moveItems(Array(activePane.selectedURLs)) }
+    func deleteSelected() { deleteItems(Array(activePane.selectedURLs)) }
 
     func createFolder(name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -189,8 +250,26 @@ final class DualPaneController: ObservableObject {
         showToast("Renamed to '\(trimmed)'")
     }
 
-    func compressSelectedToOpposite(archiveName: String) {
-        let sources = Array(activePane.selectedURLs)
+    func batchRename(urls: [URL], find: String, replace: String, prefix: String, suffix: String) {
+        let fm = FileManager.default
+        var count = 0
+        for url in urls {
+            var name = url.lastPathComponent
+            if !find.isEmpty {
+                name = name.replacingOccurrences(of: find, with: replace)
+            }
+            name = prefix + name + suffix
+            let dst = url.deletingLastPathComponent().appendingPathComponent(name)
+            if dst != url, (try? fm.moveItem(at: url, to: dst)) != nil {
+                count += 1
+            }
+        }
+        activePane.selectedURLs.removeAll()
+        activePane.reload()
+        showToast("Batch renamed \(count) item(s)")
+    }
+
+    func compressToOpposite(sources: [URL], archiveName: String) {
         guard !sources.isEmpty else { return }
         let name = archiveName.hasSuffix(".zip") ? archiveName : archiveName + ".zip"
         let out = targetPane.currentURL.appendingPathComponent(name)
@@ -203,13 +282,20 @@ final class DualPaneController: ObservableObject {
         }
     }
 
+    func addBookmark(_ url: URL) {
+        if !bookmarks.contains(url) {
+            bookmarks.append(url)
+            showToast("Bookmarked '\(url.lastPathComponent)'")
+        }
+    }
+
     func comparePanesSummary() -> String {
         let leftNames = Set(leftPane.entries.map(\.name))
         let rightNames = Set(rightPane.entries.map(\.name))
-        let onlyLeft = leftNames.subtracting(rightNames).sorted()
-        let onlyRight = rightNames.subtracting(leftNames).sorted()
-        let both = leftNames.intersection(rightNames).sorted()
-        return "Common: \(both.count) | Only Left: \(onlyLeft.count) | Only Right: \(onlyRight.count)"
+        let onlyLeft = leftNames.subtracting(rightNames).count
+        let onlyRight = rightNames.subtracting(leftNames).count
+        let both = leftNames.intersection(rightNames).count
+        return "Common: \(both) | Only Left: \(onlyLeft) | Only Right: \(onlyRight)"
     }
 
     static func computeHashes(for url: URL) -> (md5: String, sha1: String, sha256: String) {
@@ -225,7 +311,7 @@ final class DualPaneController: ObservableObject {
     func showToast(_ msg: String) {
         toastMessage = msg
         Task {
-            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
             if toastMessage == msg {
                 toastMessage = nil
             }
