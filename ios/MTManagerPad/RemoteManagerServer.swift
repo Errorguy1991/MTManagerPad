@@ -38,7 +38,7 @@ final class RemoteManagerServer: ObservableObject {
                 }
             }
             newListener.newConnectionHandler = { [weak self] conn in
-                self?.handle(conn)
+                self?.handle(conn, root: folder)
             }
             self.listener = newListener
             newListener.start(queue: queue)
@@ -54,10 +54,10 @@ final class RemoteManagerServer: ObservableObject {
         serverURLText = "Stopped"
     }
 
-    private func handle(_ conn: NWConnection) {
+    nonisolated private func handle(_ conn: NWConnection, root: URL) {
         conn.start(queue: queue)
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-            guard let self = self, let data = data, let root = self.rootFolder else {
+            guard let self = self, let data = data else {
                 conn.cancel()
                 return
             }
@@ -72,7 +72,7 @@ final class RemoteManagerServer: ObservableObject {
         }
     }
 
-    private func buildResponse(root: URL, path: String) -> Data {
+    nonisolated private func buildResponse(root: URL, path: String) -> Data {
         let rel = path == "/" ? "" : String(path.dropFirst())
         if rel.contains("..") {
             return http(status: "403 Forbidden", type: "text/plain", body: Data("Forbidden".utf8))
@@ -103,7 +103,7 @@ final class RemoteManagerServer: ObservableObject {
         return http(status: "200 OK", type: "text/html; charset=utf-8", body: Data(html.utf8))
     }
 
-    private func http(status: String, type: String, body: Data) -> Data {
+    nonisolated private func http(status: String, type: String, body: Data) -> Data {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var d = Data(header.utf8)
         d.append(body)

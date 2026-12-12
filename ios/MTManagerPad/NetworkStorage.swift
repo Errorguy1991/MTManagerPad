@@ -153,11 +153,11 @@ enum FTPClient {
     }
 
     private static func openConnection(host: String, port: Int) async throws -> NWConnection {
-        let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? .ftp
+        let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) ?? NWEndpoint.Port(rawValue: 21)!
         let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
         return try await withCheckedThrowingContinuation { cont in
             var resumed = false
-            conn.stateUpdateHandler = { state in
+            conn.stateUpdateHandler = { (state: NWConnection.State) in
                 guard !resumed else { return }
                 switch state {
                 case .ready:

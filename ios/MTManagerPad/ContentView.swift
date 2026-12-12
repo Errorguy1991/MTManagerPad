@@ -174,9 +174,16 @@ struct ContentView: View {
                     controller.activePane.reload()
                 }
             case .preferences:
-                PreferencesSheet(themeModeRaw: $themeModeRaw, showHidden: $controller.activePane.showHidden) {
-                    controller.leftPane.showHidden = controller.activePane.showHidden
-                    controller.rightPane.showHidden = controller.activePane.showHidden
+                PreferencesSheet(
+                    themeModeRaw: $themeModeRaw,
+                    showHidden: Binding(
+                        get: { controller.activePane.showHidden },
+                        set: {
+                            controller.leftPane.showHidden = $0
+                            controller.rightPane.showHidden = $0
+                        }
+                    )
+                ) {
                     controller.leftPane.reload()
                     controller.rightPane.reload()
                 }
